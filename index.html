@@ -18,7 +18,7 @@ nav span{line-height:26px}
 @media(max-width:359px){header{padding-inline:9px;gap:5px}header button{padding-inline:8px}}
 @media(orientation:landscape) and (max-height:500px){header{padding-top:calc(var(--top) + 8px)}nav{padding-block:3px max(16px,env(safe-area-inset-bottom))}nav button{min-height:44px}nav span{display:inline;margin-right:5px}}
 </style>
-<header><span id="logo"></span>Neko 帳本<button id="sync" hidden>↻ 同步</button><button id="logout" hidden>登出</button></header><div id="scene"></div><main><div id="gate"><h3>歡迎回來</h3><p>登入 Google，選取你的 Neko 帳本。<br>貓貓會幫你整理這個月的花費。</p><button class="tag" id="login">使用 Google 登入</button><small>只存取你授權的檔案。交易明細和登入權杖不寫入瀏覽器儲存空間。</small><details id="config"><summary>首次連線設定</summary>OAuth 網頁用戶端 ID<input id="clientField" autocomplete="off" autocapitalize="none">Google Picker 瀏覽器 API 金鑰<input id="apiField" autocomplete="off" autocapitalize="none"><small>只填已限制網站及 API 的瀏覽器金鑰。請勿輸入捷徑密鑰或 OAuth 用戶端密碼。</small></details></div><section id="view"></section><small id="info"></small></main><nav></nav><dialog id="picker"><h3 id="label"></h3><div id="grid"></div><button onclick="picker.close()">稍後分類</button></dialog>
+<header><span id="logo"></span>Neko 帳本<button id="sync" hidden>↻ 同步</button><button id="logout" hidden>登出</button></header><div id="scene"></div><main><div id="gate"><h3>歡迎回來</h3><p id="welcome"></p><label style="display:block;margin:14px 0"><input type="checkbox" id="remember" style="width:20px;height:20px;vertical-align:middle;margin:0 8px 0 0">在這台私人裝置保持登入</label><button class="tag" id="login">使用 Google 登入</button><small>記住試算表，不儲存交易明細。勾選時會在此裝置加密暫存 Google 授權至到期。共用裝置請取消勾選。</small><button id="forget" hidden>忘記這份試算表</button><details id="config"><summary>首次連線設定</summary>OAuth 網頁用戶端 ID<input id="clientField" autocomplete="off" autocapitalize="none">Google Picker 瀏覽器 API 金鑰<input id="apiField" autocomplete="off" autocapitalize="none"><small>只填已限制網站及 API 的瀏覽器金鑰。請勿輸入捷徑密鑰或 OAuth 用戶端密碼。</small></details></div><section id="view"></section><small id="info"></small></main><nav></nav><dialog id="picker"><h3 id="label"></h3><div id="grid"></div><button onclick="picker.close()">稍後分類</button></dialog>
 <script>
 const cats='餐飲 飲料 交通 購物 家用 美妝 衣服 娛樂 旅遊 醫療 訂閱 其他'.split(' '),patterns=[
 '..oooo../.oyyoyo./oooooooo/gggggggg/rrrrrrrr/bbbbbbbb/.oooooo.',
@@ -78,32 +78,103 @@ function visible(ok){
  for(const n of [view,document.querySelector('nav'),sync,el('logout')])n.hidden=!ok
 }
 function exitBook(){
- serial++;clearTimeout(expiry);token='';book='';rows=[];page=0
+ deadline=0;serial++;clearTimeout(expiry);token='';book='';rows=[];page=0
  picker.close();grid.replaceChildren();label.textContent='';view.replaceChildren();info.textContent='';scene.hidden=false;visible(false)
 }
 visible(false)
-el('logout').onclick=exitBook
-window.addEventListener('pagehide',exitBook)
+let deadline=0
+const remember=el('remember')
+remember.checked=get('keep')!=='no'
+function cacheSession(value){
+ return new Promise((resolve,reject)=>{
+  const open=indexedDB.open('neko-ledger-session',1)
+  open.onupgradeneeded=()=>open.result.createObjectStore('auth')
+  open.onerror=()=>reject(open.error)
+  open.onsuccess=()=>{
+   const db=open.result,tx=db.transaction('auth','readwrite'),store=tx.objectStore('auth')
+   const req=value===undefined?store.get('current'):value?store.put(value,'current'):store.clear()
+   tx.oncomplete=()=>{db.close();resolve(req.result)}
+   tx.onabort=()=>{db.close();reject(tx.error)}
+  }
+ })
+}
+function clearSession(){
+ put('sid','')
+ cacheSession(null).catch(()=>{})
+}
+async function persist(session,id){
+ if(!remember.checked||!deadline)return
+ try{
+  const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt'])
+  const iv=crypto.getRandomValues(new Uint8Array(12))
+  const data=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(token))
+  if(session!==serial)return
+  const sid=crypto.randomUUID()
+  put('sid',sid)
+  await cacheSession({sid,deadline,id,key,iv,data})
+ }catch{if(session===serial)info.textContent='這個瀏覽器無法保留登入，仍可使用帳本。'}
+}
+function expire(){
+ clearSession();exitBook();info.textContent='Google 授權已到期，點一下登入就能繼續。'
+}
+function arm(end){
+ deadline=end
+ clearTimeout(expiry)
+ expiry=setTimeout(expire,Math.max(0,end-Date.now()))
+}
+function updateGate(){
+ el('forget').hidden=!get('book')
+ el('welcome').textContent=get('book')?'已記住你的試算表。登入後直接開啟。':'第一次登入後，選取你的 Neko 帳本。'
+}
+function forgetBook(){
+ put('book','');clearSession();exitBook();updateGate()
+}
+el('forget').onclick=forgetBook
+el('logout').onclick=()=>{forgetBook();put('choose','1')}
+window.addEventListener('storage',e=>{if(e.key==='nekosid'||e.key==='nekobook'){exitBook();updateGate()}})
+async function resume(){
+ const session=serial
+ if(!remember.checked||!get('sid')||!get('book'))return
+ info.textContent='正在開啟帳本…'
+ try{
+  const saved=await cacheSession()
+  if(session!==serial)return
+  if(!saved||saved.id!==clientField.value||saved.sid!==get('sid')||!(saved.deadline>Date.now()))return expire()
+  const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:saved.iv},saved.key,saved.data)
+  if(session!==serial)return
+  token=new TextDecoder().decode(raw);book=get('book');arm(saved.deadline);load()
+ }catch{if(session===serial)expire()}
+}
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden||!deadline)return
+ if(Date.now()>=deadline)expire()
+ else if(book&&gate.hidden&&!picker.open)load()
+})
+window.addEventListener('pageshow',e=>{if(e.persisted){exitBook();updateGate();resume()}})
+updateGate()
+
 el('login').onclick=()=>{
  const id=clientField.value.trim(),key=apiField.value.trim()
  if(!id.endsWith('.apps.googleusercontent.com')||!key){el('config').open=true;info.textContent='請先填妥 Google 連線設定';return}
  if(!window.google?.accounts||!window.gapi){info.textContent='Google 尚未載入，請檢查網路後再試';return}
- put('client',id);put('api',key)
+ if(id!==get('client'))forgetBook()
+ clearSession();put('keep',remember.checked?'yes':'no');put('client',id);put('api',key)
  const session=++serial
  google.accounts.oauth2.initTokenClient({client_id:id,scope:'https://www.googleapis.com/auth/drive.file',include_granted_scopes:false,error_callback:()=>info.textContent='未完成登入，請允許彈出視窗後重試',callback:r=>{
  if(session!==serial||!r.access_token)return
  token=r.access_token
- expiry=setTimeout(exitBook,Math.max(1,r.expires_in-60)*1000)
+ put('choose','');arm(Date.now()+Math.max(1,Number(r.expires_in||3600)-30)*1000)
+ if(get('book')){book=get('book');load(true);return}
  gapi.load('picker',()=>{
  if(session!==serial)return
  const p=google.picker
  new p.PickerBuilder().setOAuthToken(token).setDeveloperKey(key).setAppId(id.split('-')[0]).setSize(Math.min(900,innerWidth),Math.min(700,innerHeight)).addView(p.ViewId.SPREADSHEETS).setTitle('選取原本的 Neko 帳本').setCallback(result=>{
  if(session!==serial)return
- if(result.action===p.Action.PICKED){book=result.docs[0].id;load()}
+ if(result.action===p.Action.PICKED){book=result.docs[0].id;load(true)}
  if(result.action===p.Action.CANCEL)exitBook()
  }).build().setVisible(true)
  })
- }}).requestAccessToken({prompt:'select_account'})
+ }}).requestAccessToken({prompt:get('choose')?'select_account':''})
 }
 async function api(range,value){
  const current=serial
@@ -112,12 +183,14 @@ async function api(range,value){
  const write=value!==undefined
  const res=await fetch(url+(write?'?valueInputOption=RAW':'?valueRenderOption=UNFORMATTED_VALUE'),{cache:'no-store',headers:{Authorization:'Bearer '+token,...(write?{'Content-Type':'application/json'}:{})},method:write?'PUT':'GET',body:write?JSON.stringify({values:[[value]]}):undefined})
  const data=await res.json()
- if(!res.ok||current!==serial)throw Error()
+ if(current!==serial)throw Error()
+ if(res.status===401){expire();throw Error()}
+ if(!res.ok)throw Object.assign(Error(),{status:res.status})
  return data
 }
 async function allRows(){
  const {values:v}=await api('A:G')
- if(v?.[0]?.slice(0,7).join()!=='時間,商家,金額,來源,分類,狀態,編號')throw Error()
+ if(v?.[0]?.slice(0,7).join()!=='時間,商家,金額,來源,分類,狀態,編號')throw Error('schema')
  return v.slice(1)
 }
 async function save(id,value,review=false){
@@ -125,15 +198,25 @@ async function save(id,value,review=false){
  if(!id||i<0||data[i][5]!== (review?'待確認':'計入')||!(review?['計入','忽略']:cats).includes(value))throw Error()
  await api((review?'F':'E')+(i+2),value)
 }
-async function load(){
+async function load(fresh=false){
+ const session=serial
  info.textContent='同步中…'
  try{
  const data=await allRows()
+ if(session!==serial)return
+ put('book',book);updateGate()
+ if(fresh===true)persist(session,clientField.value.trim())
  rows=data.filter(r=>typeof r[0]==='number'&&typeof r[2]==='number').map(r=>[Math.round((r[0]-25569)*86400000)-28800000,'',r[2],String(r[3]),String(r[4]||'未分類'),r[5],r[6]]).sort((a,b)=>b[0]-a[0])
  visible(true);draw();info.textContent='已同步 · '+new Date().toLocaleTimeString()
- }catch{exitBook();info.textContent='請重新登入並選取包含「Neko消費」的試算表，確認 API 與權限。'}
+ }catch(e){
+  if(session!==serial)return
+  if([400,403,404].includes(e.status)||e.message==='schema'){
+   clearSession();exitBook();info.textContent='無法讀取帳本。請確認帳號和存取權限，或點「忘記這份試算表」重新選取。'
+  }else info.textContent='連線失敗，請確認網路後重試。'
+ }
 }
-sync.onclick=load
+sync.onclick=()=>load()
+resume()
 </script>
 <style>
 .nekoTasks{display:flex;gap:9px}.nekoTasks button{font-size:16px;padding:11px 0}
