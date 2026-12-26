@@ -17,6 +17,26 @@ nav span{line-height:26px}
 @media(display-mode:standalone){header{padding-top:calc(var(--top) + 18px)}}
 @media(max-width:359px){header{padding-inline:9px;gap:5px}header button{padding-inline:8px}}
 @media(orientation:landscape) and (max-height:500px){header{padding-top:calc(var(--top) + 8px)}nav{padding-block:3px max(16px,env(safe-area-inset-bottom))}nav button{min-height:44px}nav span{display:inline;margin-right:5px}}
+.switcher,.statHero,.barCaption{display:flex;align-items:center}
+.switcher,.statHero{border:1px solid var(--line);background:var(--card);border-radius:14px}
+.switcher{padding:4px;gap:4px}
+.switcher button{flex:1;min-height:44px}
+.switcher [aria-pressed=true]{color:var(--accent);background:var(--tag);box-shadow:inset 0 -3px var(--accent)}
+.statHero{gap:7%;padding:16px;margin:14px 0 20px;box-shadow:0 3px var(--line);overflow-wrap:anywhere}
+.ring{width:42%;max-width:152px;flex:none;position:relative;display:grid;place-items:center}
+.ring canvas{width:100%;image-rendering:pixelated}
+.ring svg{position:absolute;width:46%;height:46%}
+.statHero b{display:block;font-size:21px;margin-top:4px}
+.share{font:bold clamp(27px,8vw,36px) monospace;color:var(--accent);margin:2px 0 7px}
+.barCaption{gap:9px;overflow-wrap:anywhere}
+.barCaption i{background:var(--ink);width:12px;height:12px;flex:none}
+.barCaption small{font:bold 14px monospace;white-space:nowrap}
+.barCaption b{margin-left:auto;font:bold 17px monospace}
+.barRow{margin:17px 0}
+.track{margin-top:7px;height:14px;background:color-mix(in srgb,var(--fg) 10%,var(--bg));position:relative;overflow:hidden;border-radius:3px}
+.track div{height:100%;background:var(--ink);box-shadow:inset 0 -3px #0002}
+.track:after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 calc(5% - 2px),var(--bg) calc(5% - 2px) 5%)}
+.noSpend{text-align:center;padding:36px 0;line-height:3}
 </style>
 <header><span id="logo"></span>Neko 帳本<button id="sync" hidden>↻ 同步</button><button id="logout" hidden>登出</button></header><div id="scene"></div><main><div id="gate"><h3>歡迎回來</h3><p id="welcome"></p><label style="display:block;margin:14px 0"><input type="checkbox" id="remember" style="width:20px;height:20px;vertical-align:middle;margin:0 8px 0 0">在這台私人裝置保持登入</label><button class="tag" id="login">使用 Google 登入</button><small>記住試算表，不儲存交易明細。勾選時會在此裝置加密暫存 Google 授權至到期。共用裝置請取消勾選。</small><button id="forget" hidden>忘記這份試算表</button><section id="books" hidden></section><details id="config"><summary>首次連線設定</summary>OAuth 網頁用戶端 ID<input id="clientField" autocomplete="off" autocapitalize="none">Google Picker 瀏覽器 API 金鑰<input id="apiField" autocomplete="off" autocapitalize="none"><small>只填已限制網站及 API 的瀏覽器金鑰。請勿輸入捷徑密鑰或 OAuth 用戶端密碼。</small></details></div><section id="view"></section><small id="info"></small></main><nav></nav><dialog id="picker"><h3 id="label"></h3><div id="grid"></div><button onclick="picker.close()">稍後分類</button></dialog>
 <style>
@@ -69,6 +89,58 @@ theme();setInterval(theme,30000);document.addEventListener('visibilitychange',th
 const iso=t=>new Date(t+28800000).toISOString(),money=n=>'$'+Number(n).toLocaleString('en-US'),now=Date.now(),month=iso(now).slice(0,7)
 let ym=month
 function go(n){page=n;draw();window.scrollTo(0,0)}
+let groupBy=4
+function stats(data,total){
+ const sums=new Map(),label=groupBy===4?'消費分類':'付款方式'
+ for(const r of data){
+  const name=r[groupBy]||'未分類'
+  sums.set(name,(sums.get(name)||0)+Math.round(r[2]*100))
+ }
+ const sorted=[...sums].sort((a,b)=>b[1]-a[1])
+ const colors=['#ff9d32','#39bda9','#9481e8','#ff7184','#4da5f3','#ebc339','#91bb56','#e077c9','#6287c8','#e67348','#6ad6e3','#c38e60','#a2aabc']
+ const panel=document.createElement('section')
+ panel.className='stats'
+ panel.innerHTML='<div class="switcher"><button>消費分類</button><button>付款方式</button></div>'
+ panel.querySelectorAll('button').forEach((b,i)=>{
+  b.setAttribute('aria-pressed',groupBy===4-i)
+  b.onclick=()=>{groupBy=4-i;draw()}
+ })
+ view.append(panel)
+ if(!sorted.length||total<=0){panel.insertAdjacentHTML('beforeend','<p class="noSpend">'+icon(12)+'<br>這個月還沒有計入的支出</p>');return}
+ const sum=sorted.reduce((a,r)=>a+r[1],0)
+ const pct=n=>n>0&&n*1000<sum?'不到 0.1%':Number((100*n/sum).toFixed(1))+'%'
+ const hero=document.createElement('div')
+ hero.className='statHero'
+ hero.innerHTML='<div class="ring" aria-hidden="true"><canvas width="72" height="72"></canvas>'+icon(12)+'</div><div><small>占比最高</small><b></b><div class="share"></div><small></small></div>'
+ hero.querySelector('b').textContent=sorted[0][0]
+ hero.querySelector('.share').textContent=pct(sorted[0][1])
+ hero.querySelector('small:last-child').textContent=data.length+' 筆支出 · '+sorted.length+(groupBy===4?' 個分類':' 種付款方式')
+ const ctx=hero.querySelector('canvas').getContext('2d')
+ let acc=0
+ const stops=sorted.map(r=>acc+=r[1]/sum)
+ for(let y=0;y<72;y++)for(let x=0;x<72;x++){
+  const dx=x-35.5,dy=y-35.5,d=Math.hypot(dx,dy)
+  if(d<21||d>35)continue
+  const angle=(Math.atan2(dx,-dy)/(2*Math.PI)+1)%1
+  const i=stops.findIndex(v=>v>angle)
+  ctx.fillStyle=colors[i%colors.length];ctx.fillRect(x,y,1,1)
+ }
+ panel.append(hero)
+ const chart=document.createElement('div')
+ chart.className='bars';chart.setAttribute('aria-label',label+'支出占比')
+ sorted.forEach(([name,n],i)=>{
+  const row=document.createElement('div')
+  row.className='barRow'
+  row.innerHTML='<div class="barCaption"><i></i><span></span><small></small><b></b></div><div class="track"><div></div></div>'
+  row.style.setProperty('--ink',colors[i%colors.length])
+  row.querySelector('span').textContent=name
+  row.querySelector('small').textContent=pct(n)
+  row.querySelector('b').textContent=money(n/100)
+  row.querySelector('.track div').style.width=(100*n/sum)+'%'
+  chart.append(row)
+ })
+ panel.append(chart)
+}
 function shift(n){let d=new Date(ym+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+n);ym=d.toISOString().slice(0,7);draw()}
 function draw(){
  document.querySelector('nav').innerHTML=['首頁','明細','統計','設定'].map((t,i)=>'<button class="'+((page>=4?1:page)===i?'active':'')+'" onclick="go('+i+')"><span>'+['⌂','▤','▥','⚙'][i]+'</span>'+t+'</button>').join('')
@@ -77,7 +149,7 @@ function draw(){
  view.innerHTML=page===3?'<h3>日夜切換</h3>'+['自動 · 06:00 至 18:00 白天','白天 · 窗邊小屋','夜晚 · 台北屋頂'].map((t,i)=>'<button class="row '+(mode===i?'selected':'')+'" onclick="mode='+i+';put(\'mode\',mode);theme();draw()">'+t+'</button>').join('')+'<small>依手機當地時間切換。帳務月份採用台北時間。</small>':(page?'<footer><button onclick="shift(-1)">◀</button>'+ym+'<button onclick="shift(1)">▶</button></footer>':'')+'<h3>'+(ym===month?'本月':ym)+'支出</h3><strong>NT'+money(total)+'</strong>'
  if(page===0||page===1)view.querySelector('h3').insertAdjacentHTML('beforebegin','<button class="addEntry" onclick="newEntry()">＋ 記一筆</button>')
  if(page===3||page===5)return
- if(page===2){for(let k of [4,3]){let sums=new Map();for(let r of data){let name=r[k]||'未分類';sums.set(name,(sums.get(name)||0)+Number(r[2]))}view.insertAdjacentHTML('beforeend','<h3>'+(k===4?'消費分類':'付款方式')+'</h3>');for(let [name,n] of [...sums].sort((a,b)=>b[1]-a[1])){let d=document.createElement('div');d.textContent=name+'　'+money(n);d.insertAdjacentHTML('beforeend','<progress max="100" value="'+(total?n/total*100:0)+'"></progress>');view.append(d)}}return}
+ if(page===2)return stats(data,total)
  if(page!==4)view.insertAdjacentHTML('beforeend','<button class="tag" onclick="go(4)">◆　'+todo.length+' 筆未分類　›</button>')
  view.insertAdjacentHTML('beforeend','<h3>'+['最近消費','消費明細','','','未分類'][page]+'</h3>')
  let items=page===4?todo:page?data:data.slice(0,3)
